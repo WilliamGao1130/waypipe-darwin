@@ -1,0 +1,109 @@
+name: Build macOS x86_64
+
+on:
+  push:
+    branches: [main]
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+env:
+  ZIP_NAME: waypipe-0.11.3-darwin.1-x86_64-macos10.15.zip
+
+jobs:
+  build-macos10_15:
+    name: macOS 10.15 x86_64
+    runs-on: macos-15-intel
+    env:
+      MACOSX_DEPLOYMENT_TARGET: "10.15"
+      CARGO_TERM_COLOR: always
+    steps:
+      - name: Checkout
+        uses: actions/checkout@v4
+
+      - name: Install Rust
+        uses: dtolnay/rust-toolchain@stable
+        with:
+          toolchain: stable
+          targets: x86_64-apple-darwin
+
+      - name: Show environment
+        run: |
+          set -euo pipefail
+          uname -a
+          sw_vers
+          xcodebuild -version
+          rustc -vV
+          cargo -V
+          echo "MACOSX_DEPLOYMENT_TARGET=$MACOSX_DEPLOYMENT_TARGET"
+
+      # --no-default-features 跳过了 lz4/zstd/video/dmabuf，
+      # 因此不会触发 wrap-lz4/wrap-zstd 的 bindgen + pkg-config 构建链。
+      - name: Build
+        run: cargo build --release --locked --no-default-features
+
+      - name: Verify binary
+        run: |
+          set -euo pipefail
+          BIN=target/release/waypipe
+          test -x "$BIN"
+
+          archs=$(lipo -archs "$BIN" | tr -d '[:space:]')
+          echo "lipo archs: $archs"
+          [ "$archs" = "x86_64" ] || { echo "ERROR: expected x86_64, got $archs"; exit 1; }
+
+          minos=$(otool -l "$BIN" | awk '/LC_BUILD_VERSION/{found=1; next} found && /minos/{print $2; exit}')
+          echo "LC_BUILD_VERSION minos: $minos"
+          case "$minos" in
+            10.15|10.15.0) ;;
+            *) echo "ERROR: expected minos 10.15, got $minos"; exit 1 ;;
+          esac
+
+          echo "--- otool -L ---"
+          otool -L "$BIN"
+          if otool -L "$BIN" | tail -n +2 | awk '{print $1}' | grep -E '^(/opt/homebrew|/usr/local|@rpath)'; then
+            echo "ERROR: found non-system dependency"
+            exit 1
+          fi
+
+          echo "--- waypipe --version ---"
+          "$BIN" --version | tee /tmp/waypipe-version.txt
+          grep -q 'waypipe 0\.11\.3' /tmp/waypipe-version.txt || { echo "ERROR: unexpected version output"; exit 1; }
+
+          {
+            echo "### macOS 10.15 x86_64 build"
+            echo ""
+            echo "- arch: \`$archs\`"
+            echo "- minos: \`$minos\`"
+            echo "- version: \`$(head -n 1 /tmp/waypipe-version.txt)\`"
+            echo ""
+            echo '```'
+            otool -L "$BIN"
+            echo '```'
+          } >> "$GITHUB_STEP_SUMMARY"
+
+      - name: Ad-hoc codesign
+        run: |
+          set -euo pipefail
+          codesign --force --sign - --timestamp=none target/release/waypipe
+          codesign --verify --strict --verbose=2 target/release/waypipe
+
+      - name: Package
+        run: |
+          set -euo pipefail
+          mkdir -p dist
+          cp target/release/waypipe dist/
+          cp LICENSE.MIT LICENSE.GPLv3 dist/
+          (cd dist && zip -X -r "../$ZIP_NAME" waypipe LICENSE.MIT LICENSE.GPLv3)
+          shasum -a 256 "$ZIP_NAME" | tee "$ZIP_NAME.sha256"
+          ls -lh "$ZIP_NAME"
+
+      - name: Upload artifact
+        uses: actions/upload-artifact@v4
+        with:
+          name: waypipe-0.11.3-darwin.1-x86_64-macos10.15
+          path: |
+            waypipe-0.11.3-darwin.1-x86_64-macos10.15.zip
+            waypipe-0.11.3-darwin.1-x86_64-macos10.15.zip.sha256
+          if-no-files-found: error
