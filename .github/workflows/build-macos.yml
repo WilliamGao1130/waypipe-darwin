@@ -171,8 +171,9 @@ jobs:
             exit 1
           fi
 
-          nm "$BIN" | grep -q '_ZSTD_createCCtx' || { echo "ERROR: zstd symbols missing"; exit 1; }
-          nm "$BIN" | grep -q '_LZ4_compress_fast_extState' || { echo "ERROR: lz4 symbols missing"; exit 1; }
+          nm "$BIN" > /tmp/waypipe-nm.txt
+          grep -q '_ZSTD_createCCtx' /tmp/waypipe-nm.txt || { echo "ERROR: zstd symbols missing"; exit 1; }
+          grep -q '_LZ4_compress_fast_extState' /tmp/waypipe-nm.txt || { echo "ERROR: lz4 symbols missing"; exit 1; }
 
           echo "--- waypipe --version ---"
           "$BIN" --version | tee /tmp/waypipe-version.txt
